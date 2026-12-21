@@ -4,7 +4,7 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import patch
 
-from adax import AdaxControlError
+from adax import AdaxAuthError, AdaxControlError
 import pytest
 from pytest_homeassistant.common import (
     AsyncMock,
@@ -22,6 +22,7 @@ from homeassistant.components.climate import (
     ClimateServiceArgument,
     HVACMode,
 )
+from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import STATE_UNAVAILABLE, Platform, TargetKey
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -316,3 +317,23 @@ async def test_climate_cloud_set_temperature_updates_state_immediately(
     assert state
     assert state.state == HVACMode.HEAT
     assert state.attributes[ClimateEntityStateAttribute.TARGET_TEMPERATURE] == 24
+
+
+async def test_climate_cloud_rejected_credential_starts_reauth(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    mock_cloud_config_entry: MockConfigEntry,
+    mock_adax_cloud: AsyncMock,
+) -> None:
+    """Test a rejected credential starts reauthentication."""
+    await setup_integration(hass, mock_cloud_config_entry)
+
+    mock_adax_cloud.fetch_rooms_info.side_effect = AdaxAuthError()
+    freezer.tick(SCAN_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    flows = hass.config_entries.flow.async_progress()
+    assert len(flows) == 1
+    assert flows[0]["context"]["source"] == SOURCE_REAUTH
+    assert flows[0]["step_id"] == "reauth_confirm"

@@ -4,7 +4,7 @@ from datetime import datetime
 import logging
 from typing import Any, cast, override
 
-from adax import Adax
+from adax import Adax, AdaxAuthError
 from adax_local import Adax as AdaxLocal
 
 from homeassistant.components.recorder import get_instance
@@ -21,6 +21,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_IP_ADDRESS, CONF_PASSWORD, CONF_TOKEN, UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util, slugify
@@ -85,6 +86,10 @@ class AdaxCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if not rooms:
                 raise UpdateFailed("No rooms available from Adax API")
 
+        except AdaxAuthError as err:
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="auth_failed"
+            ) from err
         except OSError as e:
             raise UpdateFailed(f"Error communicating with API: {e}") from e
 
@@ -136,9 +141,13 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
         )
 
         log_room = rooms[self._next_log_room % len(rooms)]
-        log = await self._cloud_coordinator.adax_data_handler.fetch_room_energy_log(
-            log_room["id"]
-        )
+        try:
+            log = await self._cloud_coordinator.adax_data_handler.fetch_room_energy_log(
+                log_room["id"]
+            )
+        except AdaxAuthError:
+            # The room data update starts the reauthentication.
+            log = None
         if log is not None:
             self._next_log_room += 1
 

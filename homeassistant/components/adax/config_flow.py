@@ -1,5 +1,6 @@
 """Config flow for Adax integration."""
 
+from collections.abc import Mapping
 import logging
 from typing import Any, override
 
@@ -160,4 +161,44 @@ class AdaxConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_PASSWORD: password,
                 CONNECTION_TYPE: CLOUD,
             },
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle a rejected cloud credential."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new password of the cloud account."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            password = user_input[CONF_PASSWORD].replace(" ", "")
+            try:
+                token = await adax.get_adax_token(
+                    async_get_clientsession(self.hass),
+                    entry.data[ACCOUNT_ID],
+                    password,
+                    raise_on_auth_error=True,
+                )
+            except adax.AdaxAuthError:
+                errors["base"] = "invalid_auth"
+            else:
+                if token is None:
+                    errors["base"] = "cannot_connect"
+                else:
+                    return self.async_update_reload_and_abort(
+                        entry, data_updates={CONF_PASSWORD: password}
+                    )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=probatio.Schema(
+                {probatio.Required(probatio.Secret(CONF_PASSWORD)): str}
+            ),
+            description_placeholders={"account_id": str(entry.data[ACCOUNT_ID])},
+            errors=errors,
         )

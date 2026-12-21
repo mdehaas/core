@@ -2,7 +2,9 @@
 
 from unittest.mock import patch
 
+import adax
 import adax_local
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant import config_entries
@@ -411,3 +413,43 @@ async def test_local_invalid_wifi_cred(hass: HomeAssistant) -> None:
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "invalid_auth"
+
+
+@pytest.mark.parametrize(
+    ("token", "error"),
+    [
+        pytest.param(adax.AdaxAuthError(), "invalid_auth", id="invalid_auth"),
+        pytest.param(None, "cannot_connect", id="cannot_connect"),
+    ],
+)
+async def test_reauth(
+    hass: HomeAssistant, token: str | Exception | None, error: str
+) -> None:
+    """Test reauthentication, after an error first."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=str(TEST_DATA[ACCOUNT_ID]),
+        data={**TEST_DATA, CONNECTION_TYPE: CLOUD},
+    )
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+
+    with patch("adax.get_adax_token", side_effect=[token]):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "wrong"}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+
+    with (
+        patch("adax.get_adax_token", return_value="test_token"),
+        patch("homeassistant.components.adax.async_setup_entry", return_value=None),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new pswd"}
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == "newpswd"

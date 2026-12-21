@@ -7,7 +7,8 @@
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]"
     },
     "error": {
-      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]"
+      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
+      "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]"
     },
     "step": {
       "cloud": {
@@ -23,6 +24,12 @@
         },
         "description": "Reset the heater by pressing + and OK until display shows 'Reset'. Then press and hold OK button on the heater until the blue LED starts blinking before pressing Submit. Configuring heater might take some minutes."
       },
+      "reauth_confirm": {
+        "data": {
+          "password": "[%key:common::config_flow::data::password%]"
+        },
+        "description": "Adax rejected the password of account {account_id}. Enter the password of a credential created under Remote user client API in the Adax app."
+      },
       "user": {
         "data": {
           "connection_type": "Select connection type"
@@ -32,6 +39,9 @@
     }
   },
   "exceptions": {
+    "auth_failed": {
+      "message": "Adax rejected the credential"
+    },
     "set_temperature_failed": {
       "message": "Failed to set the target temperature through the Adax cloud"
     }
