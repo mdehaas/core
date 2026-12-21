@@ -42,8 +42,17 @@
     "auth_failed": {
       "message": "Adax rejected the credential"
     },
+    "no_access": {
+      "message": "Adax refused to change the temperature of {room}: the credential has no access to it"
+    },
     "set_temperature_failed": {
       "message": "Failed to set the target temperature through the Adax cloud"
+    }
+  },
+  "issues": {
+    "no_access": {
+      "description": "Adax answered NoAccess when Home Assistant tried to change the temperature of {room}. The credential Home Assistant uses may not have access to this room. In the Adax app, check the credential under Account > Remote user client API. If you replace it with a new credential and delete the old one, Home Assistant asks for the new password.\n\nThis issue is removed when a temperature change succeeds.",
+      "title": "Adax refuses to control {room}"
     }
   }
 }

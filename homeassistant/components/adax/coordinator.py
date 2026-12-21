@@ -45,6 +45,8 @@ type AdaxConfigEntry = ConfigEntry[AdaxCloudCoordinator | AdaxLocalCoordinator]
 class AdaxCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     """Coordinator for updating data to and from Adax (cloud)."""
 
+    config_entry: AdaxConfigEntry
+
     def __init__(self, hass: HomeAssistant, entry: AdaxConfigEntry) -> None:
         """Initialize the Adax coordinator used for Cloud mode."""
         super().__init__(

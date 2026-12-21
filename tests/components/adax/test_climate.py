@@ -4,7 +4,7 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import patch
 
-from adax import AdaxAuthError, AdaxControlError
+from adax import AdaxAuthError, AdaxControlError, AdaxNoAccessError
 import pytest
 from pytest_homeassistant.common import (
     AsyncMock,
@@ -14,7 +14,7 @@ from pytest_homeassistant.common import (
 )
 from syrupy.assertion import SnapshotAssertion
 
-from homeassistant.components.adax.const import SCAN_INTERVAL
+from homeassistant.components.adax.const import DOMAIN, SCAN_INTERVAL
 from homeassistant.components.climate import (
     DOMAIN as CLIMATE_DOMAIN,
     ClimateEntityStateAttribute,
@@ -26,7 +26,7 @@ from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import STATE_UNAVAILABLE, Platform, TargetKey
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
 
 from . import setup_integration
 
@@ -337,3 +337,39 @@ async def test_climate_cloud_rejected_credential_starts_reauth(
     assert len(flows) == 1
     assert flows[0]["context"]["source"] == SOURCE_REAUTH
     assert flows[0]["step_id"] == "reauth_confirm"
+
+
+async def test_climate_cloud_no_access_creates_repair(
+    hass: HomeAssistant,
+    issue_registry: ir.IssueRegistry,
+    mock_cloud_config_entry: MockConfigEntry,
+    mock_adax_cloud: AsyncMock,
+) -> None:
+    """Test NoAccess creates a repair, which a successful change removes."""
+    await setup_integration(hass, mock_cloud_config_entry)
+    entity_id = hass.states.async_entity_ids(CLIMATE_DOMAIN)[0]
+    issue_id = f"no_access_{mock_cloud_config_entry.entry_id}"
+    mock_adax_cloud.set_room_target_temperature.side_effect = AdaxNoAccessError()
+
+    with pytest.raises(HomeAssistantError) as exc_info:
+        await hass.services.async_call(
+            CLIMATE_DOMAIN,
+            ClimateService.SET_TEMPERATURE,
+            {TargetKey.ENTITY_ID: entity_id, ClimateServiceArgument.TEMPERATURE: 24},
+            blocking=True,
+        )
+
+    assert exc_info.value.translation_key == "no_access"
+    issue = issue_registry.async_get_issue(DOMAIN, issue_id)
+    assert issue
+    assert issue.translation_placeholders == {"room": "Room 1"}
+
+    mock_adax_cloud.set_room_target_temperature.side_effect = None
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        ClimateService.SET_TEMPERATURE,
+        {TargetKey.ENTITY_ID: entity_id, ClimateServiceArgument.TEMPERATURE: 24},
+        blocking=True,
+    )
+
+    assert issue_registry.async_get_issue(DOMAIN, issue_id) is None

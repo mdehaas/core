@@ -2,7 +2,7 @@
 
 from typing import Any, cast, override
 
-from adax import Adax, AdaxControlError
+from adax import Adax, AdaxControlError, AdaxNoAccessError
 from adax_local import Adax as AdaxLocal
 
 from homeassistant.components.climate import (
@@ -14,6 +14,7 @@ from homeassistant.components.climate import (
 from homeassistant.const import CONF_UNIQUE_ID, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -84,6 +85,11 @@ class AdaxDevice(CoordinatorEntity[AdaxCloudCoordinator], ClimateEntity):
         return super().available and self._device_id in self.coordinator.data
 
     @property
+    def _no_access_issue_id(self) -> str:
+        """Return the id of the repair issue for a refused room."""
+        return f"no_access_{self.coordinator.config_entry.entry_id}"
+
+    @property
     def room(self) -> dict[str, Any]:
         """Gets the data for this particular device."""
         return self.coordinator.data[self._device_id]
@@ -119,11 +125,27 @@ class AdaxDevice(CoordinatorEntity[AdaxCloudCoordinator], ClimateEntity):
             await self._adax_data_handler.set_room_target_temperature(
                 self._device_id, temperature, heating_enabled
             )
+        except AdaxNoAccessError as err:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self._no_access_issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="no_access",
+                translation_placeholders={"room": self.room["name"]},
+            )
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="no_access",
+                translation_placeholders={"room": self.room["name"]},
+            ) from err
         except AdaxControlError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="set_temperature_failed",
             ) from err
+        ir.async_delete_issue(self.hass, DOMAIN, self._no_access_issue_id)
         # The next poll can be up to a minute away, so show the change now.
         self._apply_data(
             {
