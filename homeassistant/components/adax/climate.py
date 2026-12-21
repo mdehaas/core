@@ -2,7 +2,7 @@
 
 from typing import Any, cast, override
 
-from adax import Adax
+from adax import Adax, AdaxControlError
 from adax_local import Adax as AdaxLocal
 
 from homeassistant.components.climate import (
@@ -13,6 +13,7 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import CONF_UNIQUE_ID, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -94,13 +95,9 @@ class AdaxDevice(CoordinatorEntity[AdaxCloudCoordinator], ClimateEntity):
             temperature = max(
                 self.min_temp, self.native_target_temperature or self.min_temp
             )
-            await self._adax_data_handler.set_room_target_temperature(
-                self._device_id, temperature, True
-            )
+            await self._async_set_room_target_temperature(temperature, True)
         elif hvac_mode == HVACMode.OFF:
-            await self._adax_data_handler.set_room_target_temperature(
-                self._device_id, self.min_temp, False
-            )
+            await self._async_set_room_target_temperature(self.min_temp, False)
         else:
             return
 
@@ -112,9 +109,21 @@ class AdaxDevice(CoordinatorEntity[AdaxCloudCoordinator], ClimateEntity):
         """Set new target temperature."""
         if (temperature := kwargs.get(ClimateServiceArgument.TEMPERATURE)) is None:
             return
-        await self._adax_data_handler.set_room_target_temperature(
-            self._device_id, temperature, True
-        )
+        await self._async_set_room_target_temperature(temperature, True)
+
+    async def _async_set_room_target_temperature(
+        self, temperature: float, heating_enabled: bool
+    ) -> None:
+        """Set the target temperature of the room through the Adax cloud."""
+        try:
+            await self._adax_data_handler.set_room_target_temperature(
+                self._device_id, temperature, heating_enabled
+            )
+        except AdaxControlError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="set_temperature_failed",
+            ) from err
 
     @callback
     @override

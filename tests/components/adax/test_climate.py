@@ -1,8 +1,10 @@
 """Test Adax climate entity."""
 
 from collections.abc import Generator
+from typing import Any
 from unittest.mock import patch
 
+from adax import AdaxControlError
 import pytest
 from pytest_homeassistant.common import (
     AsyncMock,
@@ -22,6 +24,7 @@ from homeassistant.components.climate import (
 )
 from homeassistant.const import STATE_UNAVAILABLE, Platform, TargetKey
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from . import setup_integration
@@ -249,3 +252,43 @@ async def test_climate_local_set_temperature_when_heat_calls_device(
     assert state
     assert state.state == HVACMode.HEAT
     assert state.attributes[ClimateEntityStateAttribute.TARGET_TEMPERATURE] == 24
+
+
+@pytest.mark.parametrize(
+    ("service", "service_data"),
+    [
+        pytest.param(
+            ClimateService.SET_TEMPERATURE,
+            {ClimateServiceArgument.TEMPERATURE: 24},
+            id="set_temperature",
+        ),
+        pytest.param(
+            ClimateService.SET_HVAC_MODE,
+            {ClimateServiceArgument.HVAC_MODE: HVACMode.OFF},
+            id="set_hvac_mode",
+        ),
+    ],
+)
+async def test_climate_cloud_set_temperature_failed(
+    hass: HomeAssistant,
+    mock_cloud_config_entry: MockConfigEntry,
+    mock_adax_cloud: AsyncMock,
+    service: ClimateService,
+    service_data: dict[str, Any],
+) -> None:
+    """Test a failed write to the Adax cloud raises a translated error."""
+    await setup_integration(hass, mock_cloud_config_entry)
+    entity_id = hass.states.async_entity_ids(CLIMATE_DOMAIN)[0]
+    mock_adax_cloud.set_room_target_temperature.side_effect = AdaxControlError(
+        "Failed to set target temperature"
+    )
+
+    with pytest.raises(HomeAssistantError) as exc_info:
+        await hass.services.async_call(
+            CLIMATE_DOMAIN,
+            service,
+            {TargetKey.ENTITY_ID: entity_id, **service_data},
+            blocking=True,
+        )
+
+    assert exc_info.value.translation_key == "set_temperature_failed"

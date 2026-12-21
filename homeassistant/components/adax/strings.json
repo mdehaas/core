@@ -30,5 +30,10 @@
         "description": "Select connection type. Local requires heaters with Bluetooth"
       }
     }
+  },
+  "exceptions": {
+    "set_temperature_failed": {
+      "message": "Failed to set the target temperature through the Adax cloud"
+    }
   }
 }
