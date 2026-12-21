@@ -1,18 +1,39 @@
 """DataUpdateCoordinator for the Adax component."""
 
+from datetime import datetime
 import logging
 from typing import Any, cast, override
 
 from adax import Adax
 from adax_local import Adax as AdaxLocal
 
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    get_last_statistics,
+    statistics_during_period,
+)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_IP_ADDRESS, CONF_PASSWORD, CONF_TOKEN
+from homeassistant.const import CONF_IP_ADDRESS, CONF_PASSWORD, CONF_TOKEN, UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util, slugify
+from homeassistant.util.unit_conversion import EnergyConverter
 
-from .const import ACCOUNT_ID, SCAN_INTERVAL
+from .const import (
+    ACCOUNT_ID,
+    DOMAIN,
+    ENERGY_INTERVAL,
+    ENERGY_SETTLE_TIME,
+    HOUR,
+    SCAN_INTERVAL,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +59,8 @@ class AdaxCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             entry.data[CONF_PASSWORD],
             websession=async_get_clientsession(hass),
         )
+        # When rooms were last received from Adax, rather than from the cache.
+        self.fresh_data_time: datetime | None = None
 
     @override
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
@@ -46,6 +69,8 @@ class AdaxCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if hasattr(self.adax_data_handler, "fetch_rooms_info"):
                 rooms = await self.adax_data_handler.fetch_rooms_info() or []
                 _LOGGER.debug("fetch_rooms_info returned: %s", rooms)
+                if rooms:
+                    self.fresh_data_time = dt_util.utcnow()
             else:
                 _LOGGER.debug("fetch_rooms_info method not available, using get_rooms")
                 rooms = []
@@ -67,6 +92,113 @@ class AdaxCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             room["energyWh"] = int(room.get("energyWh", 0))
 
         return {r["id"]: r for r in rooms}
+
+
+class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
+    """Record the energy use of each room in hourly long-term statistics.
+
+    The content endpoint gives each room's energy use of the past clock hour,
+    which is added once per hour.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: AdaxConfigEntry,
+        cloud_coordinator: AdaxCloudCoordinator,
+    ) -> None:
+        """Initialize the energy coordinator."""
+        super().__init__(
+            hass,
+            config_entry=entry,
+            logger=_LOGGER,
+            name="AdaxEnergy",
+            update_interval=ENERGY_INTERVAL,
+        )
+        self._cloud_coordinator = cloud_coordinator
+
+    @override
+    async def _async_update_data(self) -> None:
+        """Add the past hour of each room."""
+        rooms = list(self._cloud_coordinator.data.values())
+        if not rooms:
+            return
+        now = dt_util.utcnow()
+        past_hour = now.replace(minute=0, second=0, microsecond=0) - HOUR
+        # Adax updates energyWh a few seconds after the hour.
+        fresh_data_time = self._cloud_coordinator.fresh_data_time
+        has_past_hour = (
+            fresh_data_time is not None
+            and fresh_data_time >= past_hour + HOUR + ENERGY_SETTLE_TIME
+        )
+        if not has_past_hour:
+            return
+        for room in rooms:
+            if room.get("energyWh") is not None:
+                await self._async_add_statistics(
+                    room, {past_hour: room["energyWh"] / 1000}
+                )
+
+    async def _async_add_statistics(
+        self,
+        room: dict[str, Any],
+        new: dict[datetime, float],
+    ) -> None:
+        """Add the new hours, keeping the sums in order."""
+        statistic_id = (
+            f"{DOMAIN}:energy_{slugify(str(room['homeId']))}_{slugify(str(room['id']))}"
+        )
+        window_start = min(new)
+        recorder = get_instance(self.hass)
+        rows = (
+            await recorder.async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                window_start,
+                None,
+                {statistic_id},
+                "hour",
+                None,
+                {"state", "sum"},
+            )
+        ).get(statistic_id, [])
+        if rows:
+            base = (rows[0]["sum"] or 0.0) - (rows[0]["state"] or 0.0)
+        else:
+            last_stats = await recorder.async_add_executor_job(
+                get_last_statistics, self.hass, 1, statistic_id, True, {"sum"}
+            )
+            base = (
+                last_stats[statistic_id][0]["sum"] or 0.0
+                if last_stats.get(statistic_id)
+                else 0.0
+            )
+
+        existing = {
+            dt_util.utc_from_timestamp(row["start"]): row["state"] or 0.0
+            for row in rows
+        }
+        new = {start: energy for start, energy in new.items() if start not in existing}
+        if not new:
+            return
+
+        first_new = min(new)
+        total = base
+        statistics: list[StatisticData] = []
+        for start, energy in sorted((existing | new).items()):
+            total += energy
+            if start >= first_new:
+                statistics.append(StatisticData(start=start, state=energy, sum=total))
+        metadata = StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name=f"{room['name']} energy",
+            source=DOMAIN,
+            statistic_id=statistic_id,
+            unit_class=EnergyConverter.UNIT_CLASS,
+            unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        )
+        async_add_external_statistics(self.hass, metadata, statistics)
 
 
 class AdaxLocalCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):

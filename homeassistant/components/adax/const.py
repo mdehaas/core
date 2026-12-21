@@ -12,3 +12,6 @@ WIFI_SSID = "wifi_ssid"
 WIFI_PSWD = "wifi_pswd"
 
 SCAN_INTERVAL = dt.timedelta(seconds=60)
+ENERGY_INTERVAL = dt.timedelta(minutes=10)
+ENERGY_SETTLE_TIME = dt.timedelta(minutes=5)
+HOUR = dt.timedelta(hours=1)

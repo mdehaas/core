@@ -1,10 +1,15 @@
 """The Adax integration."""
 
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, async_noop
 
 from .const import CONNECTION_TYPE, LOCAL
-from .coordinator import AdaxCloudCoordinator, AdaxConfigEntry, AdaxLocalCoordinator
+from .coordinator import (
+    AdaxCloudCoordinator,
+    AdaxConfigEntry,
+    AdaxEnergyCoordinator,
+    AdaxLocalCoordinator,
+)
 
 PLATFORMS = [Platform.CLIMATE, Platform.SENSOR]
 
@@ -19,6 +24,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdaxConfigEntry) -> None
         entry.runtime_data = cloud_coordinator
 
     await entry.runtime_data.async_config_entry_first_refresh()
+
+    if (
+        isinstance(entry.runtime_data, AdaxCloudCoordinator)
+        and "recorder" in hass.config.components
+    ):
+        energy_coordinator = AdaxEnergyCoordinator(hass, entry, entry.runtime_data)
+        # Poll without entities listening, as the data goes to the statistics.
+        entry.async_on_unload(energy_coordinator.async_add_listener(async_noop))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

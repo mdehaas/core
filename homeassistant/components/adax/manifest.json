@@ -1,6 +1,7 @@
 {
   "domain": "adax",
   "name": "Adax",
+  "after_dependencies": ["recorder"],
   "categories": ["climate.thermostats_heating"],
   "codeowners": ["@danielhiversen", "@lazytarget"],
   "config_flow": true,
