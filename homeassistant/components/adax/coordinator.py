@@ -98,7 +98,9 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
     """Record the energy use of each room in hourly long-term statistics.
 
     The content endpoint gives each room's energy use of the past clock hour,
-    which is added once per hour.
+    which is added once per hour. Whole days missed while Home Assistant was
+    not running are filled from the daily energy log. Adax allows one request
+    per 30 seconds, so each update fetches the log of one room.
     """
 
     def __init__(
@@ -116,10 +118,11 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
             update_interval=ENERGY_INTERVAL,
         )
         self._cloud_coordinator = cloud_coordinator
+        self._next_log_room = 0
 
     @override
     async def _async_update_data(self) -> None:
-        """Add the past hour of each room."""
+        """Add the past hour, and missed days from the log of the next room."""
         rooms = list(self._cloud_coordinator.data.values())
         if not rooms:
             return
@@ -131,24 +134,33 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
             fresh_data_time is not None
             and fresh_data_time >= past_hour + HOUR + ENERGY_SETTLE_TIME
         )
-        if not has_past_hour:
-            return
+
+        log_room = rooms[self._next_log_room % len(rooms)]
+        log = await self._cloud_coordinator.adax_data_handler.fetch_room_energy_log(
+            log_room["id"]
+        )
+        if log is not None:
+            self._next_log_room += 1
+
         for room in rooms:
-            if room.get("energyWh") is not None:
-                await self._async_add_statistics(
-                    room, {past_hour: room["energyWh"] / 1000}
-                )
+            new: dict[datetime, float] = {}
+            if has_past_hour and room.get("energyWh") is not None:
+                new[past_hour] = room["energyWh"] / 1000
+            days = _complete_days(log, now) if room is log_room and log else {}
+            if new or days:
+                await self._async_add_statistics(room, new, days)
 
     async def _async_add_statistics(
         self,
         room: dict[str, Any],
         new: dict[datetime, float],
+        days: dict[tuple[datetime, datetime], float],
     ) -> None:
-        """Add the new hours, keeping the sums in order."""
+        """Add the new hours and the days without any hour, keeping sums in order."""
         statistic_id = (
             f"{DOMAIN}:energy_{slugify(str(room['homeId']))}_{slugify(str(room['id']))}"
         )
-        window_start = min(new)
+        window_start = min([*new, *(start for start, _ in days)])
         recorder = get_instance(self.hass)
         rows = (
             await recorder.async_add_executor_job(
@@ -179,6 +191,10 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
             for row in rows
         }
         new = {start: energy for start, energy in new.items() if start not in existing}
+        hours = existing.keys() | new.keys()
+        for (start, end), energy in days.items():
+            if not any(start <= hour < end for hour in hours):
+                new[start] = energy
         if not new:
             return
 
@@ -187,6 +203,7 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
         statistics: list[StatisticData] = []
         for start, energy in sorted((existing | new).items()):
             total += energy
+            # Rows after an added day get a new sum as well.
             if start >= first_new:
                 statistics.append(StatisticData(start=start, state=energy, sum=total))
         metadata = StatisticMetaData(
@@ -199,6 +216,21 @@ class AdaxEnergyCoordinator(DataUpdateCoordinator[None]):
             unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         )
         async_add_external_statistics(self.hass, metadata, statistics)
+
+
+def _complete_days(
+    log: dict[str, Any], now: datetime
+) -> dict[tuple[datetime, datetime], float]:
+    """Return the energy in kWh of each day in the log that has ended."""
+    days: dict[tuple[datetime, datetime], float] = {}
+    for point in log.get("points") or []:
+        start = dt_util.utc_from_timestamp(point["fromTime"] / 1000)
+        end = dt_util.utc_from_timestamp(point["toTime"] / 1000)
+        # The last point is the running total of the current day.
+        if end > now or point.get("energyWh") is None or start.minute:
+            continue
+        days[start, end] = point["energyWh"] / 1000
+    return days
 
 
 class AdaxLocalCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
