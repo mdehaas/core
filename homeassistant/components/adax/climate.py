@@ -124,6 +124,15 @@ class AdaxDevice(CoordinatorEntity[AdaxCloudCoordinator], ClimateEntity):
                 translation_domain=DOMAIN,
                 translation_key="set_temperature_failed",
             ) from err
+        # The next poll can be up to a minute away, so show the change now.
+        self._apply_data(
+            {
+                **self.room,
+                "targetTemperature": temperature,
+                "heatingEnabled": heating_enabled,
+            }
+        )
+        self.async_write_ha_state()
 
     @callback
     @override

@@ -292,3 +292,27 @@ async def test_climate_cloud_set_temperature_failed(
         )
 
     assert exc_info.value.translation_key == "set_temperature_failed"
+
+
+async def test_climate_cloud_set_temperature_updates_state_immediately(
+    hass: HomeAssistant,
+    mock_cloud_config_entry: MockConfigEntry,
+    mock_adax_cloud: AsyncMock,
+) -> None:
+    """Test the new target shows without waiting for the next poll."""
+    await setup_integration(hass, mock_cloud_config_entry)
+    entity_id = hass.states.async_entity_ids(CLIMATE_DOMAIN)[0]
+
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        ClimateService.SET_TEMPERATURE,
+        {TargetKey.ENTITY_ID: entity_id, ClimateServiceArgument.TEMPERATURE: 24},
+        blocking=True,
+    )
+
+    mock_adax_cloud.set_room_target_temperature.assert_called_once_with("1", 24, True)
+    mock_adax_cloud.fetch_rooms_info.assert_called_once()
+    state = hass.states.get(entity_id)
+    assert state
+    assert state.state == HVACMode.HEAT
+    assert state.attributes[ClimateEntityStateAttribute.TARGET_TEMPERATURE] == 24

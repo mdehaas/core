@@ -76,6 +76,8 @@ def mock_adax_cloud():
             {"deviceId": "1", "energyWh": 1500}
         ]
 
+        mock_adax_class.set_room_target_temperature = AsyncMock()
+
         mock_adax_class.update = AsyncMock()
         mock_adax_class.update.return_value = None
         yield mock_adax_class
